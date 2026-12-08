@@ -15,6 +15,11 @@ const { listIpv4Interfaces, resolveInterface } = require('./net-iface');
 const { createGatewayLock } = require('./gateway-lock');
 const { loadSettings, saveSettings } = require('./settings');
 const eosVenues = require('./eos-venues');
+const obsRecorder = require('./obs-recorder');
+const obsPickup = require('./obs-pickup');
+const videoOffsetConfig = require('./video-offset');
+const lumensCamera = require('./lumens-camera');
+const recordCommand = require('./record-command');
 const { FileSessionStore } = require('./session-store');
 const { authorsOf, applyAuthors, backupFilename, backupTime, checkBackup, findRestorableBackup, writeBackupFile } = require('./notes-backup');
 const savedShows = require('./saved-shows');
@@ -27,8 +32,16 @@ const recordings = require('./recordings');
 const RECORDINGS_DIR = process.env.RECORDINGS_DIR || path.join(__dirname, 'recordings');
 // One uploaded part at most; a full dress from Vor is a few GB.
 const RECORDING_MAX_BYTES = Number(process.env.RECORDING_MAX_BYTES) || 32 * 1024 ** 3;
+const VIDEOS_DIR = process.env.VIDEOS_DIR || obsPickup.defaultVideosDir();
+const OBS_OSC_SECRET = process.env.OBS_OSC_SECRET || '';
 const STICKERS_DIR = process.env.STICKERS_DIR || path.join(__dirname, 'stickers');
 const STICKER_MAX_BYTES = Number(process.env.STICKER_MAX_BYTES) || 5 * 1024 ** 2;
+const DEFAULT_STICKER_STORAGE_MAX_BYTES = 2 * 1000 ** 3;
+const stickerStorageLimit = process.env.STICKER_STORAGE_MAX_BYTES;
+const STICKER_STORAGE_MAX_BYTES = stickerStorageLimit ? Number(stickerStorageLimit) : DEFAULT_STICKER_STORAGE_MAX_BYTES;
+if (!Number.isSafeInteger(STICKER_STORAGE_MAX_BYTES) || STICKER_STORAGE_MAX_BYTES < 0) {
+    throw new Error('STICKER_STORAGE_MAX_BYTES must be a non-negative integer byte count.');
+}
 const { sanitizeAge, insertionIndex } = require('./public/note-order');
 const { toggleAgreement } = require('./note-agreements');
 const { canEditNote } = require('./public/note-author');
@@ -108,7 +121,6 @@ const settings = loadSettings(SETTINGS_FILE);
 if (settings.networkInterface === undefined) {
     settings.networkInterface = process.env.GATEWAY_IFACE || 'auto';
 }
-
 // Eos venues and the chosen address; EOS_HOST is the default until one is chosen.
 settings.eosVenues = eosVenues.cleanVenues(settings.eosVenues);
 settings.eosChoice = eosVenues.cleanChoice(settings.eosChoice, settings.eosVenues);
@@ -537,6 +549,7 @@ app.post('/stickers/from-url', express.json({ limit: '2kb' }), async (req, res) 
             uploadedBy: req.session.user.name,
             uploadedById: req.session.user.sub,
             maxBytes: STICKER_MAX_BYTES,
+            maxTotalBytes: STICKER_STORAGE_MAX_BYTES,
             sourcePageUrl: GifLinks.tenorEmbedUrl(rawUrl) ? rawUrl : null
         });
         if (!sticker) return res.status(400).json({ error: 'That GIF link is invalid.' });
@@ -574,6 +587,7 @@ async function uploadSticker(req, res) {
     try {
         const sticker = await stickers.add(STICKERS_DIR, req, info, {
             maxBytes: STICKER_MAX_BYTES,
+            maxTotalBytes: STICKER_STORAGE_MAX_BYTES,
             uploadedBy: req.session.user.name,
             uploadedById: req.session.user.sub
         });

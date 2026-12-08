@@ -231,7 +231,13 @@ If the notes still fall a little before the start of the video on your rig, set 
 
 The Shitposts picker can upload personal PNG, JPEG, GIF or WebP stickers. Files are kept on the server in `stickers/` (or `STICKERS_DIR` for tests), up to 5 MB each (`STICKER_MAX_BYTES`). SVG is excluded. Each account has its own sticker collection; selecting a sticker sends its server URL as a chat message, and the normal chat restore and reset behavior applies. The picker keeps that account's most recently used stickers first, and selected files upload concurrently. Sticker messages have an Add action beside Reply for adding them to the current account's library. Identical uploaded files are stored once and linked to each account that uploaded or added them.
 
-Pasting a PNG, JPEG, GIF or WebP file into the Shitposts composer uploads it as a personal sticker and sends it in chat. Direct GIF links embed in chat and have an Add action for downloading them into the current account's sticker library; direct PNG, JPEG and WebP links also embed. GIF downloads are stored like uploaded stickers and cannot be added twice to the same account. Other image sources and SVG links are not embedded or uploaded as stickers.  Replying to a message and then choosing a sticker sends that sticker as the reply.
+The shared sticker image storage limit defaults to 2 GB. Set `STICKER_STORAGE_MAX_BYTES`
+in `.env` to change it; the value is a byte count and takes effect when the server starts.
+Uploaded, pasted and URL-added images all count toward it. When full, everyone is blocked
+from adding new images; existing stickers and duplicate files that use no extra space
+remain available.
+
+Pasting a PNG, JPEG, GIF or WebP file into the Shitposts composer uploads it as a personal sticker and sends it in chat. Direct GIF links embed in chat and have an Add action for downloading them into the current account's sticker library; direct PNG, JPEG and WebP links also embed. GIF downloads are stored like uploaded stickers and cannot be added twice to the same account. Other image sources and SVG links are not embedded or uploaded as stickers. Replying to a message and then choosing a sticker sends that sticker as the reply.
 
 ### Camera preset
 

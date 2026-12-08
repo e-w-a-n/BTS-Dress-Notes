@@ -14,9 +14,11 @@ const WEBP = Buffer.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80]);
 test('sticker controls explain entry methods, library actions and supported uploads', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.js'), 'utf8');
+    const envExample = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
     assert.match(html, /title="Add stickers with Giphy, Tenor, upload or copy\/paste"/);
     assert.match(html, /title="Supports PNG, JPEG, GIF and WebP files"/);
     assert.match(js, /Add it to my sticker library/);
+    assert.match(envExample, /STICKER_STORAGE_MAX_BYTES=2000000000/);
 });
 
 test('syncing sticker library state updates chat actions without rebuilding chat messages', () => {
@@ -125,6 +127,49 @@ test('adds, lists, serves and removes a sticker', async () => {
     assert.equal(stickers.remove(dir, added.id, 'user-b'), null);
     assert.equal(stickers.remove(dir, added.id, 'user-a').retained, false);
     assert.equal(stickers.list(dir, 'user-a').length, 0);
+});
+
+test('shared sticker storage cap counts saved files, allows duplicates and rejects new files', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-sticker-cap-'));
+    const first = await stickers.add(dir, Readable.from([PNG]),
+        { name: 'first.png', ext: 'png', type: 'image/png' },
+        { uploadedById: 'user-a', maxTotalBytes: PNG.length });
+    assert.deepEqual(stickers.storageStats(dir), { usedBytes: PNG.length, fileCount: 1 });
+
+    const duplicate = await stickers.add(dir, Readable.from([PNG]),
+        { name: 'copy.png', ext: 'png', type: 'image/png' },
+        { uploadedById: 'user-b', maxTotalBytes: PNG.length });
+    assert.equal(duplicate.id, first.id);
+
+    await assert.rejects(
+        stickers.add(dir, Readable.from([Buffer.concat([PNG, Buffer.from([1])])]),
+            { name: 'second.png', ext: 'png', type: 'image/png' },
+            { uploadedById: 'user-b', maxTotalBytes: PNG.length }),
+        error => error.status === 507
+    );
+    assert.deepEqual(stickers.storageStats(dir), { usedBytes: PNG.length, fileCount: 1 });
+});
+
+test('URL-added stickers obey the shared storage cap', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-sticker-url-cap-'));
+    await stickers.add(dir, Readable.from([PNG]),
+        { name: 'first.png', ext: 'png', type: 'image/png' },
+        { uploadedById: 'user-a', maxTotalBytes: PNG.length });
+    const originalFetch = global.fetch;
+    global.fetch = async () => new Response(Buffer.concat([PNG, Buffer.from([1])]), {
+        headers: { 'content-type': 'image/png' }
+    });
+    try {
+        await assert.rejects(
+            stickers.addUrl(dir, 'https://8.8.8.8/second.png', {
+                uploadedById: 'user-b', maxBytes: 1024, maxTotalBytes: PNG.length
+            }),
+            error => error.status === 507
+        );
+    } finally {
+        global.fetch = originalFetch;
+    }
+    assert.deepEqual(stickers.storageStats(dir), { usedBytes: PNG.length, fileCount: 1 });
 });
 
 test('recently used stickers sort first and touching is persistent', async () => {

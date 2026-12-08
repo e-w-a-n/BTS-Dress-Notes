@@ -326,23 +326,42 @@ function stickerFile(dir, id, userId) {
     return null;
 }
 
+function storageStats(dir) {
+    let entries;
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+        if (error.code === 'ENOENT') return { usedBytes: 0, fileCount: 0 };
+        throw error;
+    }
+    let usedBytes = 0;
+    let fileCount = 0;
+    for (const entry of entries) {
+        if (!entry.isFile() || !/^[a-f0-9]{32}\.(?:png|jpe?g|gif|webp)$/.test(entry.name)) continue;
+        const { size } = fs.statSync(path.join(dir, entry.name));
+        usedBytes += size;
+        fileCount++;
+    }
+    return { usedBytes, fileCount };
+}
+
 const addQueues = new Map();
 
-async function add(dir, body, info, { maxBytes, uploadedBy, uploadedById } = {}) {
+async function add(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, uploadedById } = {}) {
     const previous = addQueues.get(dir) || Promise.resolve();
     let release;
     const tail = new Promise(resolve => { release = resolve; });
     addQueues.set(dir, tail);
     await previous.catch(() => {});
     try {
-        return await addOwned(dir, body, info, { maxBytes, uploadedBy, uploadedById });
+        return await addOwned(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, uploadedById });
     } finally {
         release();
         if (addQueues.get(dir) === tail) addQueues.delete(dir);
     }
 }
 
-async function addOwned(dir, body, info, { maxBytes, uploadedBy, uploadedById } = {}) {
+async function addOwned(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, uploadedById } = {}) {
     const id = stickerId();
     const file = `${id}.${info.ext}`;
     fs.mkdirSync(dir, { recursive: true });
@@ -402,6 +421,14 @@ async function addOwned(dir, body, info, { maxBytes, uploadedBy, uploadedById } 
         }
         return { ...existing, linked: true };
     }
+    if (Number.isSafeInteger(maxTotalBytes) && maxTotalBytes >= 0 &&
+        storageStats(dir).usedBytes + size > maxTotalBytes) {
+        fs.rmSync(temp, { force: true });
+        throw Object.assign(
+            new Error('Shared sticker storage is full. Remove an existing sticker before adding another.'),
+            { status: 507 }
+        );
+    }
     fs.renameSync(temp, path.join(dir, file));
     const sticker = {
         id,
@@ -419,7 +446,7 @@ async function addOwned(dir, body, info, { maxBytes, uploadedBy, uploadedById } 
     return sticker;
 }
 
-async function addUrl(dir, url, { name, uploadedBy, uploadedById, maxBytes, sourcePageUrl } = {}) {
+async function addUrl(dir, url, { name, uploadedBy, uploadedById, maxBytes, maxTotalBytes, sourcePageUrl } = {}) {
     if (typeof url !== 'string') return null;
     const initial = await validatePublicUrl(url);
     if (initial.error) return null;
@@ -475,6 +502,7 @@ async function addUrl(dir, url, { name, uploadedBy, uploadedById, maxBytes, sour
     const info = { name: `${baseName}.${ext}`, ext, type };
     const downloaded = await add(dir, Readable.from(bytes), info, {
         maxBytes,
+        maxTotalBytes,
         uploadedBy,
         uploadedById
     });
@@ -540,5 +568,5 @@ function remove(dir, id, userId) {
 
 module.exports = {
     STICKER_ID, TYPES, cleanInfo, detectImageType, validatePublicUrl, fetchSafe,
-    list, touch, link, inLibrary, stickerFile, add, addUrl, remove
+    list, touch, link, inLibrary, stickerFile, storageStats, add, addUrl, remove
 };
