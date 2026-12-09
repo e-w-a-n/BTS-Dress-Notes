@@ -19,12 +19,15 @@ test('sticker controls explain entry methods, library actions and supported uplo
     assert.match(html, /title="Add stickers with Giphy, Tenor, upload or copy\/paste"/);
     assert.match(html, /title="Supports PNG, JPEG, GIF and WebP files"/);
     assert.match(html, /id="stickerQuota"/);
+    assert.match(html, /title="The filled ring shows how many sticker slots you have used\."/);
     assert.match(js, /stickerQuotaFull\(\)/);
     assert.match(js, /stickerQuotaRing\.hidden = !limited/);
     assert.match(js, /stickerUpload\.hidden = limited && remaining === 0/);
     assert.match(js, /stickerQuotaCount\.textContent = String\(stickerQuota\.used\)/);
+    assert.match(js, /setProperty\('--used', `\$\{\(stickerQuota\.used \/ stickerQuota\.limit\) \* 100\}%`\)/);
+    assert.match(js, /stickerQuotaRing\.title = description/);
     assert.match(js, /stickerQuota\.used > stickerQuota\.limit/);
-    assert.match(css, /conic-gradient\(var\(--accent\) 0 var\(--remaining\)/);
+    assert.match(css, /conic-gradient\(var\(--accent\) 0 var\(--used\)/);
     assert.match(css, /\.sticker-quota\.over-limit \{ background: var\(--danger\); \}/);
     assert.match(js, /Add it to my sticker library/);
     assert.match(envExample, /STICKER_UPLOAD_LIMIT=20/);

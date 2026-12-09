@@ -1794,11 +1794,13 @@ document.addEventListener('DOMContentLoaded', function() {
         stickerQuotaRing.classList.toggle('over-limit', overLimit);
         stickerUpload.hidden = limited && remaining === 0;
         if (limited) {
-            stickerQuotaRing.style.setProperty('--remaining', `${(remaining / stickerQuota.limit) * 100}%`);
+            stickerQuotaRing.style.setProperty('--used', `${(stickerQuota.used / stickerQuota.limit) * 100}%`);
             stickerQuotaCount.textContent = String(stickerQuota.used);
-            stickerQuotaRing.setAttribute('aria-label', overLimit
-                ? `${stickerQuota.used} stickers in your library, above the limit of ${stickerQuota.limit}`
-                : `${stickerQuota.used} of ${stickerQuota.limit} stickers in your library; ${remaining} remaining`);
+            const description = overLimit
+                ? `Your library has ${stickerQuota.used} stickers, which is ${stickerQuota.used - stickerQuota.limit} over the limit of ${stickerQuota.limit}. Delete stickers to add more.`
+                : `The filled ring shows stickers used: ${stickerQuota.used} of ${stickerQuota.limit}; ${remaining} remaining.`;
+            stickerQuotaRing.setAttribute('aria-label', description);
+            stickerQuotaRing.title = description;
         }
         syncStickerLibrary(stickerList, true);
     }

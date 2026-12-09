@@ -655,7 +655,7 @@ button.chip:hover { color: var(--text); border-color: var(--text-3); }
 .sticker-picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .sticker-picker-head .muted { margin-right: auto; }
 .sticker-quota {
-    --remaining: 100%;
+    --used: 0%;
     position: relative;
     display: inline-grid;
     flex: none;
@@ -663,7 +663,7 @@ button.chip:hover { color: var(--text); border-color: var(--text-3); }
     height: 28px;
     place-items: center;
     border-radius: 50%;
-    background: conic-gradient(var(--accent) 0 var(--remaining), var(--border) var(--remaining) 100%);
+    background: conic-gradient(var(--accent) 0 var(--used), var(--border) var(--used) 100%);
 }
 .sticker-quota[hidden] { display: none; }
 .sticker-quota.over-limit { background: var(--danger); }
