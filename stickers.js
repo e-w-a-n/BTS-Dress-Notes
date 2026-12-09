@@ -269,6 +269,15 @@ function list(dir, userId) {
     });
 }
 
+function assertUserHasStickerSlot(dir, userId, maxPerUser) {
+    if (!Number.isSafeInteger(maxPerUser) || maxPerUser <= 0 ||
+        typeof userId !== 'string' || !userId || list(dir, userId).length < maxPerUser) return;
+    throw Object.assign(
+        new Error('You have reached your sticker limit. Delete a sticker from your library before adding another.'),
+        { status: 429 }
+    );
+}
+
 function touch(dir, id, userId) {
     if (!STICKER_ID.test(String(id)) || typeof userId !== 'string' || !userId) return null;
     const stickers = readManifest(dir);
@@ -287,13 +296,18 @@ function touch(dir, id, userId) {
     return sticker;
 }
 
-function link(dir, id, userId) {
+async function link(dir, id, userId, { maxPerUser } = {}) {
+    return withAddQueue(dir, () => linkOwned(dir, id, userId, maxPerUser));
+}
+
+function linkOwned(dir, id, userId, maxPerUser) {
     if (!STICKER_ID.test(String(id)) || typeof userId !== 'string' || !userId) return null;
     const stickers = readManifest(dir);
     const sticker = stickers.find(item => item.id === id);
     if (!sticker || !stickerFile(dir, id)) return null;
     const ownerIds = ownersOf(sticker);
     if (!ownerIds.includes(userId)) {
+        assertUserHasStickerSlot(dir, userId, maxPerUser);
         sticker.ownerIds = [...ownerIds, userId];
         delete sticker.ownerId;
         writeManifest(dir, stickers);
@@ -347,21 +361,27 @@ function storageStats(dir) {
 
 const addQueues = new Map();
 
-async function add(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, uploadedById } = {}) {
+async function withAddQueue(dir, operation) {
     const previous = addQueues.get(dir) || Promise.resolve();
     let release;
     const tail = new Promise(resolve => { release = resolve; });
     addQueues.set(dir, tail);
     await previous.catch(() => {});
     try {
-        return await addOwned(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, uploadedById });
+        return await operation();
     } finally {
         release();
         if (addQueues.get(dir) === tail) addQueues.delete(dir);
     }
 }
 
-async function addOwned(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, uploadedById } = {}) {
+async function add(dir, body, info, { maxBytes, maxTotalBytes, maxPerUser, uploadedBy, uploadedById } = {}) {
+    return withAddQueue(dir, () => addOwned(dir, body, info, {
+        maxBytes, maxTotalBytes, maxPerUser, uploadedBy, uploadedById
+    }));
+}
+
+async function addOwned(dir, body, info, { maxBytes, maxTotalBytes, maxPerUser, uploadedBy, uploadedById } = {}) {
     const id = stickerId();
     const file = `${id}.${info.ext}`;
     fs.mkdirSync(dir, { recursive: true });
@@ -415,19 +435,25 @@ async function addOwned(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, 
         fs.rmSync(temp, { force: true });
         const ownerIds = ownersOf(existing);
         if (uploadedById && !ownerIds.includes(uploadedById)) {
+            assertUserHasStickerSlot(dir, uploadedById, maxPerUser);
             existing.ownerIds = [...ownerIds, uploadedById];
             delete existing.ownerId;
             writeManifest(dir, stickers);
         }
         return { ...existing, linked: true };
     }
-    if (Number.isSafeInteger(maxTotalBytes) && maxTotalBytes >= 0 &&
-        storageStats(dir).usedBytes + size > maxTotalBytes) {
+    try {
+        assertUserHasStickerSlot(dir, uploadedById, maxPerUser);
+        if (Number.isSafeInteger(maxTotalBytes) && maxTotalBytes >= 0 &&
+            storageStats(dir).usedBytes + size > maxTotalBytes) {
+            throw Object.assign(
+                new Error('Shared sticker storage is full. Remove an existing sticker before adding another.'),
+                { status: 507 }
+            );
+        }
+    } catch (error) {
         fs.rmSync(temp, { force: true });
-        throw Object.assign(
-            new Error('Shared sticker storage is full. Remove an existing sticker before adding another.'),
-            { status: 507 }
-        );
+        throw error;
     }
     fs.renameSync(temp, path.join(dir, file));
     const sticker = {
@@ -446,26 +472,30 @@ async function addOwned(dir, body, info, { maxBytes, maxTotalBytes, uploadedBy, 
     return sticker;
 }
 
-async function addUrl(dir, url, { name, uploadedBy, uploadedById, maxBytes, maxTotalBytes, sourcePageUrl } = {}) {
+async function addUrl(dir, url, { name, uploadedBy, uploadedById, maxBytes, maxTotalBytes, maxPerUser, sourcePageUrl } = {}) {
     if (typeof url !== 'string') return null;
     const initial = await validatePublicUrl(url);
     if (initial.error) return null;
     const parsed = initial.url;
 
     fs.mkdirSync(dir, { recursive: true });
-    const stickers = readManifest(dir);
-    const existing = stickers.find(sticker => sticker.sourceUrl === parsed.toString());
-    if (existing && stickerFile(dir, existing.id)?.path) {
+    const existingLink = await withAddQueue(dir, () => {
+        const stickers = readManifest(dir);
+        const existing = stickers.find(sticker => sticker.sourceUrl === parsed.toString());
+        if (!existing || !stickerFile(dir, existing.id)?.path) return null;
         const ownerIds = ownersOf(existing);
         const alreadyLinked = !!uploadedById && ownerIds.includes(uploadedById);
-        if (uploadedById && !ownerIds.includes(uploadedById)) {
+        if (uploadedById && !alreadyLinked) {
+            assertUserHasStickerSlot(dir, uploadedById, maxPerUser);
             existing.ownerIds = [...ownerIds, uploadedById];
             delete existing.ownerId;
         }
         if (typeof sourcePageUrl === 'string') existing.sourcePageUrl = sourcePageUrl;
         writeManifest(dir, stickers);
         return { ...existing, linked: true, alreadyLinked };
-    }
+    });
+    if (existingLink) return existingLink;
+    const existing = readManifest(dir).find(sticker => sticker.sourceUrl === parsed.toString());
 
     const downloadedResponse = await fetchSafe(parsed.toString(), {
         accept: 'image/gif,image/*;q=0.8,*/*;q=0.5',
@@ -503,6 +533,7 @@ async function addUrl(dir, url, { name, uploadedBy, uploadedById, maxBytes, maxT
     const downloaded = await add(dir, Readable.from(bytes), info, {
         maxBytes,
         maxTotalBytes,
+        maxPerUser,
         uploadedBy,
         uploadedById
     });

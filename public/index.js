@@ -51,6 +51,8 @@ document.addEventListener('DOMContentLoaded', function() {
     const stickerPicker = $('stickerPicker');
     const stickerUpload = $('stickerUpload');
     const stickerUploadInput = $('stickerUploadInput');
+    const stickerQuotaRing = $('stickerQuota');
+    const stickerQuotaCount = $('stickerQuotaCount');
     const stickerStatus = $('stickerStatus');
     const stickerResults = $('stickerResults');
     const stickerLibraryIds = new Set();
@@ -1777,6 +1779,29 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     chatClose.addEventListener('click', () => { chooseChatOpen(false); chatToggle.focus(); });
     let stickerList = [];
+    let stickerQuota = { limit: 0, used: 0 };
+    function stickerQuotaFull() {
+        return stickerQuota.limit > 0 && stickerQuota.used >= stickerQuota.limit;
+    }
+    function updateStickerQuota(quota) {
+        if (!quota || !Number.isSafeInteger(quota.limit) || quota.limit < 0 ||
+            !Number.isSafeInteger(quota.used) || quota.used < 0) return;
+        stickerQuota = { limit: quota.limit, used: quota.used };
+        const limited = stickerQuota.limit > 0;
+        const remaining = limited ? Math.max(0, stickerQuota.limit - stickerQuota.used) : null;
+        const overLimit = limited && stickerQuota.used > stickerQuota.limit;
+        stickerQuotaRing.hidden = !limited;
+        stickerQuotaRing.classList.toggle('over-limit', overLimit);
+        stickerUpload.hidden = limited && remaining === 0;
+        if (limited) {
+            stickerQuotaRing.style.setProperty('--remaining', `${(remaining / stickerQuota.limit) * 100}%`);
+            stickerQuotaCount.textContent = String(stickerQuota.used);
+            stickerQuotaRing.setAttribute('aria-label', overLimit
+                ? `${stickerQuota.used} stickers in your library, above the limit of ${stickerQuota.limit}`
+                : `${stickerQuota.used} of ${stickerQuota.limit} stickers in your library; ${remaining} remaining`);
+        }
+        syncStickerLibrary(stickerList, true);
+    }
     function syncStickerLibrary(stickers, preserveGifUrls = false) {
         stickerLibraryIds.clear();
         if (!preserveGifUrls) {
@@ -1788,14 +1813,15 @@ document.addEventListener('DOMContentLoaded', function() {
             if (typeof sticker.sourceUrl === 'string') stickerLibraryGifUrls.add(sticker.sourceUrl);
             if (typeof sticker.sourcePageUrl === 'string') stickerLibraryGifPageUrls.add(sticker.sourcePageUrl);
         }
+        const quotaFull = stickerQuotaFull();
         for (const button of chatMessages.querySelectorAll('[data-add-sticker]')) {
             const inLibrary = stickerLibraryIds.has(button.dataset.addSticker);
             const unavailable = unavailableStickerIds.has(button.dataset.addSticker);
             button.disabled = inLibrary || unavailable;
             button.classList.toggle('in-library', inLibrary);
             button.classList.toggle('unavailable', unavailable);
-            button.title = unavailable ? 'Sticker deleted' : inLibrary ? 'In your library' : 'Add it to my sticker library';
-            button.setAttribute('aria-label', unavailable ? 'Sticker deleted' : inLibrary ? 'In your sticker library' : 'Add sticker to your library');
+            button.title = unavailable ? 'Sticker deleted' : inLibrary ? 'In your library' : quotaFull ? 'Sticker limit reached' : 'Add it to my sticker library';
+            button.setAttribute('aria-label', unavailable ? 'Sticker deleted' : inLibrary ? 'In your sticker library' : quotaFull ? 'Sticker limit reached' : 'Add sticker to your library');
             if (inLibrary || unavailable) {
                 NoteView.setHtml(button, `<i data-icon="${unavailable ? 'close' : 'check'}"></i>`);
             }
@@ -1809,6 +1835,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 button.title = 'In your library';
                 button.setAttribute('aria-label', 'In your sticker library');
                 NoteView.setHtml(button, '<i data-icon="check"></i>');
+            } else if (quotaFull) {
+                button.title = 'Sticker limit reached';
+                button.setAttribute('aria-label', 'Sticker limit reached');
             }
         }
     }
@@ -1873,16 +1902,20 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
     async function loadStickers() {
+        stickerUpload.disabled = true;
         stickerStatus.textContent = 'Loading…';
         try {
             const response = await fetch('/stickers', { headers: { Accept: 'application/json' } });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Stickers could not be loaded.');
             stickerList = data.stickers || [];
+            updateStickerQuota(data.quota);
             syncStickerLibrary(stickerList);
             renderStickers();
         } catch (error) {
             stickerStatus.textContent = error.message || 'Stickers could not be loaded.';
+        } finally {
+            stickerUpload.disabled = false;
         }
     }
     stickerButton.addEventListener('click', () => {
@@ -1894,6 +1927,10 @@ document.addEventListener('DOMContentLoaded', function() {
     stickerUpload.addEventListener('click', () => stickerUploadInput.click());
     async function uploadChatFiles(files, sendToChat = false) {
         if (!files.length) return;
+        if (stickerQuotaFull()) {
+            stickerStatus.textContent = 'You have reached your sticker limit. Delete a sticker from your library before adding another.';
+            return;
+        }
         stickerStatus.textContent = `Uploading ${files.length} image${files.length === 1 ? '' : 's'}…`;
         try {
             const results = await Promise.allSettled(files.map(async (file) => {
@@ -1945,6 +1982,7 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     window.socket.on('stickers-update', update => {
         stickerList = update.stickers || [];
+        updateStickerQuota(update.quota);
         syncStickerLibrary(stickerList);
         if (!stickerPicker.hidden) renderStickers();
     });
@@ -1955,6 +1993,7 @@ document.addEventListener('DOMContentLoaded', function() {
         for (const image of chatMessages.querySelectorAll(`img[src="${url}"]`)) image.remove();
         syncStickerLibrary(stickerList);
     });
+    loadStickers();
 
     chatDrawer.addEventListener('keydown', (e) => {
         if (!modalChatLayout.matches || e.key !== 'Tab') return;
@@ -2197,7 +2236,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 } else {
                     addSticker.disabled = false;
                 }
-                stickerStatus.textContent = unavailable ? 'That sticker has been deleted.' : (error.message || 'The sticker could not be added.');
+                const message = unavailable ? 'That sticker has been deleted.' : (error.message || 'The sticker could not be added.');
+                stickerStatus.textContent = message;
+                showToast(message);
             });
             return;
         }
@@ -2224,6 +2265,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }).catch((error) => {
                 addGif.disabled = false;
                 stickerStatus.textContent = error.message || 'The GIF could not be added.';
+                showToast(error.message || 'The GIF could not be added.');
             });
             return;
         }

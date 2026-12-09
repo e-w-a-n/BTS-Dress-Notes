@@ -36,6 +36,12 @@ const VIDEOS_DIR = process.env.VIDEOS_DIR || obsPickup.defaultVideosDir();
 const OBS_OSC_SECRET = process.env.OBS_OSC_SECRET || '';
 const STICKERS_DIR = process.env.STICKERS_DIR || path.join(__dirname, 'stickers');
 const STICKER_MAX_BYTES = Number(process.env.STICKER_MAX_BYTES) || 5 * 1024 ** 2;
+const stickerUploadLimit = process.env.STICKER_UPLOAD_LIMIT;
+const STICKER_UPLOAD_LIMIT = stickerUploadLimit && stickerUploadLimit.trim()
+    ? Number(stickerUploadLimit) : 0;
+if (!Number.isSafeInteger(STICKER_UPLOAD_LIMIT) || STICKER_UPLOAD_LIMIT < 0) {
+    throw new Error('STICKER_UPLOAD_LIMIT must be a non-negative integer.');
+}
 const DEFAULT_STICKER_STORAGE_MAX_BYTES = 2 * 1000 ** 3;
 const stickerStorageLimit = process.env.STICKER_STORAGE_MAX_BYTES;
 const STICKER_STORAGE_MAX_BYTES = stickerStorageLimit ? Number(stickerStorageLimit) : DEFAULT_STICKER_STORAGE_MAX_BYTES;
@@ -498,18 +504,30 @@ const stickersOf = (userId) => stickers.list(STICKERS_DIR, userId).map(sticker =
     url: `/stickers/${sticker.id}`
 }));
 
+const stickerQuotaOf = (userId) => {
+    const used = stickers.list(STICKERS_DIR, userId).length;
+    return {
+        limit: STICKER_UPLOAD_LIMIT,
+        used,
+        remaining: STICKER_UPLOAD_LIMIT ? Math.max(0, STICKER_UPLOAD_LIMIT - used) : null
+    };
+};
+
 const stickersChangedForUser = (userId) => {
     for (const socket of io.sockets.sockets.values()) {
         const sessionUser = socket.request.session && socket.request.session.user;
         if (sessionUser && sessionUser.sub === userId) {
-            socket.emit('stickers-update', { stickers: stickersOf(userId) });
+            socket.emit('stickers-update', { stickers: stickersOf(userId), quota: stickerQuotaOf(userId) });
         }
     }
 };
 
 app.get('/stickers', (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json({ stickers: stickersOf(req.session.user.sub) });
+    res.json({
+        stickers: stickersOf(req.session.user.sub),
+        quota: stickerQuotaOf(req.session.user.sub)
+    });
 });
 
 app.get('/stickers/:id', (req, res) => {
@@ -550,6 +568,7 @@ app.post('/stickers/from-url', express.json({ limit: '2kb' }), async (req, res) 
             uploadedById: req.session.user.sub,
             maxBytes: STICKER_MAX_BYTES,
             maxTotalBytes: STICKER_STORAGE_MAX_BYTES,
+            maxPerUser: STICKER_UPLOAD_LIMIT,
             sourcePageUrl: GifLinks.tenorEmbedUrl(rawUrl) ? rawUrl : null
         });
         if (!sticker) return res.status(400).json({ error: 'That GIF link is invalid.' });
@@ -558,7 +577,10 @@ app.post('/stickers/from-url', express.json({ limit: '2kb' }), async (req, res) 
         if (sticker.alreadyLinked) return res.status(200).json(result);
         res.status(201).json(result);
     } catch (error) {
-        if (error.status) return res.status(error.status).json({ error: error.message });
+        if (error.status) {
+            if (error.status === 429) stickersChangedForUser(req.session.user.sub);
+            return res.status(error.status).json({ error: error.message });
+        }
         console.log(`Error downloading sticker GIF: ${error.message}`);
         res.status(502).json({ error: 'The GIF could not be downloaded.' });
     }
@@ -569,12 +591,22 @@ app.post('/stickers', (req, res) => uploadSticker(req, res).catch(error => {
     if (!res.headersSent && !req.socket.destroyed) res.status(500).json({ error: 'The sticker couldn\'t be saved.' });
 }));
 
-app.post('/stickers/:id/library', (req, res) => {
+app.post('/stickers/:id/library', async (req, res, next) => {
     if (!sameOrigin(req)) return res.status(403).json({ error: 'forbidden' });
-    const sticker = stickers.link(STICKERS_DIR, req.params.id, req.session.user.sub);
-    if (!sticker) return res.status(410).json({ error: 'This sticker has been deleted.' });
-    stickersChangedForUser(req.session.user.sub);
-    res.status(200).json(stickersOf(req.session.user.sub).find(item => item.id === sticker.id) || null);
+    try {
+        const sticker = await stickers.link(STICKERS_DIR, req.params.id, req.session.user.sub, {
+            maxPerUser: STICKER_UPLOAD_LIMIT
+        });
+        if (!sticker) return res.status(410).json({ error: 'This sticker has been deleted.' });
+        stickersChangedForUser(req.session.user.sub);
+        res.status(200).json(stickersOf(req.session.user.sub).find(item => item.id === sticker.id) || null);
+    } catch (error) {
+        if (error.status) {
+            if (error.status === 429) stickersChangedForUser(req.session.user.sub);
+            return res.status(error.status).json({ error: error.message });
+        }
+        return next(error);
+    }
 });
 
 async function uploadSticker(req, res) {
@@ -588,6 +620,7 @@ async function uploadSticker(req, res) {
         const sticker = await stickers.add(STICKERS_DIR, req, info, {
             maxBytes: STICKER_MAX_BYTES,
             maxTotalBytes: STICKER_STORAGE_MAX_BYTES,
+            maxPerUser: STICKER_UPLOAD_LIMIT,
             uploadedBy: req.session.user.name,
             uploadedById: req.session.user.sub
         });
@@ -595,7 +628,10 @@ async function uploadSticker(req, res) {
         res.status(201).json(sticker);
     } catch (error) {
         if (res.headersSent || req.socket.destroyed) return;
-        if (error.status) return res.status(error.status).json({ error: error.message });
+        if (error.status) {
+            if (error.status === 429) stickersChangedForUser(req.session.user.sub);
+            return res.status(error.status).json({ error: error.message });
+        }
         throw error;
     }
 }

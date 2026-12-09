@@ -654,6 +654,27 @@ button.chip:hover { color: var(--text); border-color: var(--text-3); }
 .sticker-picker { margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
 .sticker-picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .sticker-picker-head .muted { margin-right: auto; }
+.sticker-quota {
+    --remaining: 100%;
+    position: relative;
+    display: inline-grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border-radius: 50%;
+    background: conic-gradient(var(--accent) 0 var(--remaining), var(--border) var(--remaining) 100%);
+}
+.sticker-quota[hidden] { display: none; }
+.sticker-quota.over-limit { background: var(--danger); }
+.sticker-quota::before {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    background: var(--surface-2);
+}
+.sticker-quota-count { position: relative; font-size: 10px; line-height: 1; color: var(--text); }
 .sticker-picker #stickerStatus { min-height: 18px; font-size: 12px; }
 .sticker-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 5px; max-height: 125px; overflow-y: auto; overscroll-behavior: contain; }
 .sticker-result-wrap { position: relative; min-width: 0; }

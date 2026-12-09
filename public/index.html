@@ -177,6 +177,9 @@
                 <div class="sticker-picker-head">
                     <span class="muted">Stickers</span>
                     <button type="button" id="stickerUpload" class="btn outline" title="Supports PNG, JPEG, GIF and WebP files" aria-label="Add sticker; supports PNG, JPEG, GIF and WebP files">Add sticker</button>
+                    <span id="stickerQuota" class="sticker-quota" role="img" aria-label="Sticker slots remaining" hidden>
+                        <span id="stickerQuotaCount" class="sticker-quota-count"></span>
+                    </span>
                     <input id="stickerUploadInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
                 </div>
                 <div id="stickerStatus" class="muted" role="status" aria-live="polite"></div>

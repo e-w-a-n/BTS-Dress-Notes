@@ -14,10 +14,20 @@ const WEBP = Buffer.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80]);
 test('sticker controls explain entry methods, library actions and supported uploads', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.js'), 'utf8');
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'index-style.css'), 'utf8');
     const envExample = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
     assert.match(html, /title="Add stickers with Giphy, Tenor, upload or copy\/paste"/);
     assert.match(html, /title="Supports PNG, JPEG, GIF and WebP files"/);
+    assert.match(html, /id="stickerQuota"/);
+    assert.match(js, /stickerQuotaFull\(\)/);
+    assert.match(js, /stickerQuotaRing\.hidden = !limited/);
+    assert.match(js, /stickerUpload\.hidden = limited && remaining === 0/);
+    assert.match(js, /stickerQuotaCount\.textContent = String\(stickerQuota\.used\)/);
+    assert.match(js, /stickerQuota\.used > stickerQuota\.limit/);
+    assert.match(css, /conic-gradient\(var\(--accent\) 0 var\(--remaining\)/);
+    assert.match(css, /\.sticker-quota\.over-limit \{ background: var\(--danger\); \}/);
     assert.match(js, /Add it to my sticker library/);
+    assert.match(envExample, /STICKER_UPLOAD_LIMIT=20/);
     assert.match(envExample, /STICKER_STORAGE_MAX_BYTES=2000000000/);
 });
 
@@ -30,6 +40,9 @@ test('syncing sticker library state updates chat actions without rebuilding chat
     assert.doesNotMatch(sync, /updateChatMessages\(\)/);
     assert.match(sync, /chatMessages\.querySelectorAll\('\[data-add-sticker\]'\)/);
     assert.match(sync, /chatMessages\.querySelectorAll\('\[data-add-gif\]'\)/);
+    assert.match(sync, /button\.disabled = inLibrary \|\| unavailable/);
+    assert.doesNotMatch(sync, /button\.disabled = inLibrary \|\| unavailable \|\| quotaFull/);
+    assert.match(js, /showToast\(message\)/);
 });
 
 test('sticker info accepts raster formats and rejects SVG', () => {
@@ -223,7 +236,7 @@ test('removing a shared sticker only unlinks the current owner', async () => {
     assert.equal(stickers.stickerFile(dir, first.id) !== null, true);
 });
 
-test('a sticker in the manifest can be linked without copying its file', () => {
+test('a sticker in the manifest can be linked without copying its file', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-stickers-'));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'stickers.json'), JSON.stringify({ stickers: [{
@@ -236,11 +249,11 @@ test('a sticker in the manifest can be linked without copying its file', () => {
     fs.writeFileSync(path.join(dir, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png'), PNG);
 
     assert.equal(stickers.inLibrary(dir, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'user-a'), false);
-    assert.equal(stickers.link(dir, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'user-a').ownerIds.includes('user-a'), true);
+    assert.equal((await stickers.link(dir, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'user-a')).ownerIds.includes('user-a'), true);
     assert.equal(stickers.inLibrary(dir, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'user-a'), true);
 });
 
-test('a manifest entry with no file cannot be linked', () => {
+test('a manifest entry with no file cannot be linked', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-stickers-'));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'stickers.json'), JSON.stringify({ stickers: [{
@@ -251,7 +264,69 @@ test('a manifest entry with no file cannot be linked', () => {
         size: 1
     }] }));
 
-    assert.equal(stickers.link(dir, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'user-a'), null);
+    assert.equal(await stickers.link(dir, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'user-a'), null);
+});
+
+test('per-user sticker limit counts library additions and frees a slot after deletion', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-sticker-user-limit-'));
+    const aliceSticker = await stickers.add(dir, Readable.from([PNG]),
+        { name: 'alice.png', ext: 'png', type: 'image/png' },
+        { uploadedById: 'alice', maxPerUser: 1 });
+    await assert.rejects(
+        stickers.add(dir, Readable.from([Buffer.concat([PNG, Buffer.from([1])])]),
+            { name: 'alice-second.png', ext: 'png', type: 'image/png' },
+            { uploadedById: 'alice', maxPerUser: 1 }),
+        error => error.status === 429
+    );
+    assert.equal(fs.readdirSync(dir).some(file => file.endsWith('.upload')), false);
+
+    const bobSticker = await stickers.add(dir, Readable.from([Buffer.concat([PNG, Buffer.from([2])])]),
+        { name: 'bob.png', ext: 'png', type: 'image/png' },
+        { uploadedById: 'bob', maxPerUser: 1 });
+    await assert.rejects(
+        stickers.link(dir, aliceSticker.id, 'bob', { maxPerUser: 1 }),
+        error => error.status === 429
+    );
+
+    stickers.remove(dir, bobSticker.id, 'bob');
+    assert.equal((await stickers.link(dir, aliceSticker.id, 'bob', { maxPerUser: 1 })).id, aliceSticker.id);
+    assert.equal(stickers.list(dir, 'bob').length, 1);
+});
+
+test('concurrent uploads cannot exceed a per-user sticker limit', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-sticker-user-limit-race-'));
+    const attempts = await Promise.allSettled([
+        stickers.add(dir, Readable.from([PNG]),
+            { name: 'first.png', ext: 'png', type: 'image/png' },
+            { uploadedById: 'alice', maxPerUser: 1 }),
+        stickers.add(dir, Readable.from([Buffer.concat([PNG, Buffer.from([1])])]),
+            { name: 'second.png', ext: 'png', type: 'image/png' },
+            { uploadedById: 'alice', maxPerUser: 1 })
+    ]);
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(attempts.filter(result => result.status === 'rejected' && result.reason.status === 429).length, 1);
+    assert.equal(stickers.list(dir, 'alice').length, 1);
+});
+
+test('URL imports enforce the per-user sticker limit', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bts-sticker-url-user-limit-'));
+    await stickers.add(dir, Readable.from([PNG]),
+        { name: 'first.png', ext: 'png', type: 'image/png' },
+        { uploadedById: 'alice', maxPerUser: 1 });
+    const originalFetch = global.fetch;
+    global.fetch = async () => new Response(Buffer.concat([PNG, Buffer.from([7])]), {
+        headers: { 'content-type': 'image/png' }
+    });
+    try {
+        await assert.rejects(
+            stickers.addUrl(dir, 'https://8.8.8.8/second.png', {
+                uploadedById: 'alice', maxBytes: 1024, maxPerUser: 1
+            }),
+            error => error.status === 429
+        );
+    } finally {
+        global.fetch = originalFetch;
+    }
 });
 
 test('a manifest entry with no file is not reused as an upload duplicate', async () => {

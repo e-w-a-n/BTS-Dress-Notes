@@ -229,13 +229,19 @@ If the notes still fall a little before the start of the video on your rig, set 
 
 ## Chat stickers
 
-The Shitposts picker can upload personal PNG, JPEG, GIF or WebP stickers. Files are kept on the server in `stickers/` (or `STICKERS_DIR` for tests), up to 5 MB each (`STICKER_MAX_BYTES`). SVG is excluded. Each account has its own sticker collection; selecting a sticker sends its server URL as a chat message, and the normal chat restore and reset behavior applies. The picker keeps that account's most recently used stickers first, and selected files upload concurrently. Sticker messages have an Add action beside Reply for adding them to the current account's library. Identical uploaded files are stored once and linked to each account that uploaded or added them.
+The Shitposts picker can upload personal PNG, JPEG, GIF or WebP stickers. Files are kept on the server in `stickers/` by default; set `STICKERS_DIR` in `.env` to use another directory, including a path on a Samba share mounted by the operating system (for example, `/mnt/bts-notes/stickers`). The `stickers.json` manifest and image files are all stored in that directory. To move an existing library, stop the server, copy the entire current `stickers/` directory (including `stickers.json`) to the mounted share, set `STICKERS_DIR` to that destination, and restart. Mount the share and make it writable by the server before starting the app; otherwise the configured path may be created on the local filesystem instead. Stickers are limited to 5 MB each (`STICKER_MAX_BYTES`). SVG is excluded. Each account has its own sticker collection; selecting a sticker sends its server URL as a chat message, and the normal chat restore and reset behavior applies. The picker keeps that account's most recently used stickers first, and selected files upload concurrently. Sticker messages have an Add action beside Reply for adding them to the current account's library. Identical uploaded files are stored once and linked to each account that uploaded or added them.
 
 The shared sticker image storage limit defaults to 2 GB. Set `STICKER_STORAGE_MAX_BYTES`
 in `.env` to change it; the value is a byte count and takes effect when the server starts.
 Uploaded, pasted and URL-added images all count toward it. When full, everyone is blocked
 from adding new images; existing stickers and duplicate files that use no extra space
 remain available.
+
+`STICKER_UPLOAD_LIMIT` sets the maximum number of stickers in each account's library
+(default `0`, meaning unlimited; for example, set it to `20`). A sticker upload, pasted
+image, URL import, or adding a sticker from chat uses one slot; deleting a sticker frees
+that slot. With a non-zero limit, the picker shows a ring for remaining slots and hides
+the upload button when none remain. The limit is enforced by the server across tabs.
 
 Pasting a PNG, JPEG, GIF or WebP file into the Shitposts composer uploads it as a personal sticker and sends it in chat. Direct GIF links embed in chat and have an Add action for downloading them into the current account's sticker library; direct PNG, JPEG and WebP links also embed. GIF downloads are stored like uploaded stickers and cannot be added twice to the same account. Other image sources and SVG links are not embedded or uploaded as stickers. Replying to a message and then choosing a sticker sends that sticker as the reply.
 
